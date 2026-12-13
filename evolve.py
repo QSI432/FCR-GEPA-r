@@ -18,7 +18,7 @@ from archive import (
     volume,
 )
 from data import fingerprint, load_pairs, save, save_lines, sources
-from episode import PERSONAS, TURNS, rollout, step, utility
+from episode import PERSONAS, TURNS, ensure_concepts, rollout, step, utility
 from models import Models, string_field
 from policy import ROLES, NEUTRAL, SEED
 
@@ -30,6 +30,13 @@ def batch(pool, count, rng):
         (task, names[i % len(names)], rng.randrange(1 << 29))
         for i, task in enumerate(rng.sample(pool, count))
     ]
+
+
+def validation_cases(pool, seed):
+    # Evolution, crossover and baseline sampling consume different amounts of RNG.
+    return batch(
+        sorted(pool, key=lambda task: str(task["id"])), 16, Random(f"validation:{seed}")
+    )
 
 
 def evaluate(models, prompts, cases):
@@ -174,12 +181,15 @@ def evolve(args):
     train, val = load_pairs(args.train), load_pairs(args.validation)
     if not sources(train).isdisjoint(sources(val)):
         raise ValueError("Training and validation problems overlap")
+    if {str(t["id"]) for t in train}.intersection(str(t["id"]) for t in val):
+        raise ValueError("Training and validation IDs overlap")
     if min(len(train) / 24, len(val) / 16) < 1 or args.budget < 184:
         raise ValueError(
             "Need >=24 training pairs, >=16 validation pairs and budget >=184"
         )
     rng, models = Random(args.seed), Models()
     config = {
+        "simulator_version": 2,
         "seed": args.seed,
         "budget": args.budget,
         "variant": args.variant,
@@ -207,6 +217,11 @@ def evolve(args):
                 archive=[asdict(p) for p in pool],
                 history=history,
                 usage=models.usage,
+                concepts={
+                    str(t["id"]): t["concepts"]
+                    for t in train + val
+                    if t.get("concepts")
+                },
             ),
         )
 
@@ -218,6 +233,11 @@ def evolve(args):
         ticks, iteration, history = old["ticks"], old["iteration"], old["history"]
         rng.setstate(restore_tuple(old["rng"]))
         models.usage.update(old["usage"])
+        for task in train + val:
+            key = str(task["id"])
+            if key in old["concepts"]:
+                task["concepts"] = old["concepts"][key]
+                ensure_concepts(models, task)
     else:
         seed_runs = evaluate(models, SEED, batch(train, 24, rng))
         pool = [Candidate(SEED.copy(), [r["metrics"]["j"] for r in seed_runs])]
@@ -296,7 +316,10 @@ def evolve(args):
         )
         checkpoint_run()
     policies = shared_policies(pool)
-    cases = batch(val, 16, rng)
+    cases = validation_cases(val, args.seed)
+    for task, _, _ in cases:
+        ensure_concepts(models, task)
+    checkpoint_run()
     validations = []
     for i, policy in enumerate(policies):
         runs = evaluate(models, policy, cases)
@@ -311,6 +334,16 @@ def evolve(args):
         {
             **deployment,
             "config": config,
+            "validation_ids": [task["id"] for task, _, _ in cases],
+            "validation_cases": [
+                {
+                    "id": task["id"],
+                    "persona": persona,
+                    "seed": seed,
+                    "concepts": task["concepts"],
+                }
+                for task, persona, seed in cases
+            ],
             "rollouts": total,
             "tokens": models.usage,
             "history": history,

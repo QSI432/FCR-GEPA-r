@@ -13,7 +13,7 @@ from huggingface_hub import hf_hub_download
 import pyarrow.parquet as pq
 
 from data import save, save_lines
-from evaluate import policy_for
+from evaluate import POLICIES, policy_for
 from models import Models
 from policy import teach
 
@@ -241,9 +241,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("dataset", choices=SOURCES)
     p.add_argument("--ensemble", type=Path)
-    p.add_argument(
-        "--policy", choices=("routed", "knee", "neutral", "socratic"), default="routed"
-    )
+    p.add_argument("--policy", choices=POLICIES, default="routed")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int)

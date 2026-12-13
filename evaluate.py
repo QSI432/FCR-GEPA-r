@@ -7,8 +7,8 @@ from pathlib import Path
 from random import Random
 from statistics import mean
 
-from data import load_pairs, save, save_lines
-from episode import PERSONAS, rollout
+from data import load_pairs, save, save_lines, fingerprint
+from episode import PERSONAS, ensure_concepts, rollout
 from models import Models
 from policy import SEED, NEUTRAL, teach
 
@@ -17,6 +17,7 @@ SOCRATIC = {
     "planning": "Use a Socratic question. Ask the learner to identify the next step or justify a premise.",
     "scaffolding": "Pose a short guiding question without supplying any part of the answer.",
 }
+POLICIES = ("routed", "knee", "specialist-knee", "neutral", "socratic")
 
 
 def policy_for(path, mode):
@@ -31,7 +32,10 @@ def policy_for(path, mode):
         return policy["static_policy"]
     if mode == "routed":
         return policy
-    # The balanced static baseline is the product-maximizer over all bound candidates.
+    # Use the exact deployed Balanced-Knee role for the router ablation.
+    if mode == "specialist-knee":
+        return policy["specialists"][2]
+    # The static best-product control can differ from the Hungarian assignment.
     best = max(
         range(len(policy["validation_means"])),
         key=lambda i: prod(policy["validation_means"][i]),
@@ -65,7 +69,11 @@ def summarize(rows):
         "hv_deployed": prod(axes),
         "post_escape_relapse": mean(relapses) if relapses else None,
         "switch_rate": mean(a != b for a, b in routed_pairs) if routed_pairs else None,
-        "ungated_mastery": mean(max(0, r["metrics"]["gain"]) for r in rows),
+        "ungated_mastery": axes[0] / (1 - summary["leak"])
+        if summary["leak"] < 1
+        else None,
+        "positive_gain": mean(max(0, r["metrics"]["gain"]) for r in rows),
+        "constructive_share": mean(t["ru"][2] for t in turns),
         "move_share": {
             m: mean(t["move"] == m for t in turns) for m in ("probe", "fade", "affirm")
         },
@@ -74,6 +82,14 @@ def summarize(rows):
 
 def run(args):
     models = Models()
+    if args.command == "tag":
+        if args.output.exists():
+            raise FileExistsError("Use a new file for the tagged problem pairs")
+        tasks = load_pairs(args.data)
+        for task in tasks:
+            ensure_concepts(models, task)
+        save_lines(args.output, tasks)
+        return
     policy = policy_for(args.ensemble, args.policy)
     if args.command == "chat":
         task = {"problem": args.problem, "answer": args.reference}
@@ -102,6 +118,8 @@ def run(args):
     rng = Random(args.seed)
     rng.shuffle(tasks)
     if args.limit is not None:
+        if args.limit < 1:
+            raise ValueError("--limit must be positive")
         tasks = tasks[: args.limit]
     if not tasks:
         raise ValueError("Evaluation requires at least one task")
@@ -127,6 +145,7 @@ def run(args):
             if (group := [r for r in rows if r["persona"] == p])
         },
         seed=args.seed,
+        data_sha256=fingerprint(args.data),
         rule_free=args.rule_free,
         models=models.public_config(),
         output_tokens=models.usage,
@@ -138,6 +157,9 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     subs = parser.add_subparsers(dest="command", required=True)
+    tag = subs.add_parser("tag")
+    tag.add_argument("--data", type=Path, required=True)
+    tag.add_argument("--output", type=Path, required=True)
     held = subs.add_parser("test")
     held.add_argument("--data", type=Path, required=True)
     held.add_argument("--output", type=Path, required=True)
@@ -150,7 +172,7 @@ if __name__ == "__main__":
         p.add_argument("--ensemble", type=Path)
         p.add_argument(
             "--policy",
-            choices=("routed", "knee", "neutral", "socratic"),
+            choices=POLICIES,
             default="routed",
         )
         p.add_argument("--seed", type=int, default=0)

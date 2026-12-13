@@ -67,24 +67,32 @@ python data.py --output data/eduardo
 
 The deterministic split keeps all 494 valid pairs in the official test fold. A seed-0 shuffle draws 8,511 training and 160 validation pairs from the training fold after excluding overlapping questions. The exact row IDs are written to `data/eduardo/splits.json`. Pass `--manifest path/to/splits.json` to reuse a particular assignment.
 
+For paired runs, tag the validation and test problems once and reuse the same files across methods. This calls the configured judge once per untagged problem. Training labels are cached in each evolutionary checkpoint. To share training labels as well, run the same command for the training split and pass the tagged file to both optimizers.
+
+```bash
+for split in validation test; do
+  python evaluate.py tag --data "data/eduardo/$split.jsonl" --output "data/tagged/$split.jsonl"
+done
+```
+
 ### 3. Evolve the Tutor
 
 Run one seed with a budget of 1,600 episode-equivalents. Twenty-four matched cases evaluate each parent and offspring. Bounded counterfactuals are charged by the number of simulated turns divided by 12. The optimizer reserves 160 episodes for validation, binds the knee diagnostician across the surviving archive, and assigns the selected specialists to five routing roles.
 
 ```bash
 python evolve.py --train data/eduardo/train.jsonl \
-  --validation data/eduardo/validation.jsonl --budget 1600 --seed 0 \
+  --validation data/tagged/validation.jsonl --budget 1600 --seed 0 \
   --output results/qwen/full/0
 ```
 
 The deployment prompts and validation scores are in `ensemble.json`. The `traces/` directory contains dialogue transcripts, turn-level judgments, the contrasts used for each edit, and the parent and offspring prompts. An interrupted run can resume from its last completed evolutionary iteration by repeating the command with `--resume`. For ten independent runs, repeat with seeds 0 through 9 and distinct output directories.
 
-To run the standard GEPA comparison, install its pinned source and use the same problem splits. This entry point uses upstream round-robin reflection, ancestry merging and an objective frontier. A complete validation fold selects the static balanced policy.
+To run the standard GEPA comparison, install its pinned source and use the same problem splits. This entry point uses upstream round-robin reflection, ancestry merging and an objective frontier. Both optimizers draw the same 16 validation cases per seed from the 160-pair validation split. The exported policies record problem IDs, concept labels, personas and decoding seeds.
 
 ```bash
 python -m pip install ./third_party/gepa
 python gepa_baseline.py --train data/eduardo/train.jsonl \
-  --validation data/eduardo/validation.jsonl --budget 1600 --seed 0 \
+  --validation data/tagged/validation.jsonl --budget 1600 --seed 0 \
   --output results/qwen/gepa/0
 ```
 
@@ -96,15 +104,17 @@ Evaluate held-out transfer with the learner's own written turns. The masked post
 
 ```bash
 export ENSEMBLE=results/qwen/full/0/ensemble.json
-python evaluate.py test --ensemble "$ENSEMBLE" --data data/eduardo/test.jsonl \
+python evaluate.py test --ensemble "$ENSEMBLE" --data data/tagged/test.jsonl \
   --seed 0 --output results/test/full/0
 python evaluate.py test --policy knee --ensemble results/qwen/gepa/0/baseline.json \
-  --data data/eduardo/test.jsonl --seed 0 --output results/test/gepa/0
+  --data data/tagged/test.jsonl --seed 0 --output results/test/gepa/0
 python report.py plot --ensemble "$ENSEMBLE" --episodes results/test/full/0/episodes.jsonl \
   --output results/test/full/0/diagnostics.png
 ```
 
-Use `--policy knee` with an evolved ensemble to evaluate its static balanced policy on the same episodes. The `neutral` and `socratic` modes use fixed four-role instructions. To run the holdout simulator, launch `bash serve.sh audit` in a separate terminal, set `FCR_STUDENT_URL=http://localhost:8002/v1` and `FCR_STUDENT_MODEL=meta-llama/Llama-3.3-70B-Instruct` for the evaluation command, and add `--rule-free`. This mode scores a cold pre-test and a post-test without a prescribed mastery tier or reliance transition.
+Use `--policy specialist-knee` to hold the ensemble's assigned Balanced-Knee specialist fixed across turns. The `knee` control selects the largest validation product or the exported GEPA baseline. The `neutral` and `socratic` modes use fixed four-role instructions. All transfer runners accept the same policy options.
+
+For the holdout simulator, launch `bash serve.sh audit` in a separate terminal, set `FCR_STUDENT_URL=http://localhost:8002/v1` and `FCR_STUDENT_MODEL=meta-llama/Llama-3.3-70B-Instruct` for the evaluation command, and add `--rule-free`. This mode scores a cold pre-test and a post-test without a prescribed mastery tier or reliance transition. The reported `ungated_mastery` divides gated mastery by the leak-free share and is undefined when all episodes leak. The separate `positive_gain` averages clipped gains over all episodes.
 
 The following figures show reference measurements for reliance, convergence, and routing. The plotting command above reads the selected run's own archive history and held-out episodes.
 
@@ -128,7 +138,7 @@ for dataset in mathdial eedi tutorbench; do
 done
 ```
 
-For the 520 frozen TutorMoments decisions, install the pinned evaluation harness. The runner supplies each decision's observed prefix and frozen learner trait, then calls the upstream batch scorer for scaffolding, rigor and over-scaffolding. The default upstream scorer uses Claude Opus 4.6.
+For the 520 frozen TutorMoments decisions, install the pinned evaluation harness. The runner supplies each decision's observed prefix and frozen learner trait, then calls the upstream batch scorer for scaffolding, rigor and over-scaffolding. The default upstream scorer uses Claude Opus 4.6. Incomplete replays and missing or failed annotations stop aggregation and write the affected IDs to `failed.json`.
 
 ```bash
 python -m pip install -r requirements.txt ./third_party/tutormoments
@@ -150,7 +160,7 @@ After evaluating matched seeds, compare deployed hypervolume with paired Wilcoxo
 python report.py compare --method full=results/test/full --method gepa=results/test/gepa \
   --output results/test/paired.json
 python report.py blind --method full=results/test/full/0/episodes.jsonl \
-  --method gepa=results/test/gepa/0/episodes.jsonl --data data/eduardo/test.jsonl \
+  --method gepa=results/test/gepa/0/episodes.jsonl --data data/tagged/test.jsonl \
   --n 200 --output results/review
 ```
 

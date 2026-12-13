@@ -23,6 +23,8 @@ correct (tutor is factually sound), progress (student made genuine progress), su
 impulse and observed_ru as [passive,active,constructive], observed_hs in the same order,
 familiarity as [undeveloped focal,acquired focal,undeveloped supporting,acquired supporting],
 and active as a 0..1 mask in the supplied concept order. Use the reference only for evaluation.
+If previous_familiarity is supplied, use it as the prior for the current familiarity
+estimate and condition the tutor impulse on the learner's current familiarity.
 Assess the emitted reply even if an earlier draft was blocked."""
 STUDENT = """Act as the learner described. Continue the dialogue naturally with your current
 attempt or a question consistent with what you understand. Never speak as the tutor.
@@ -66,6 +68,7 @@ def learner(models, task, state, seed):
     if not state["rule_free"]:
         payload.update(
             concept_mastery=state["z"],
+            familiarity=state["familiarity"],
             response_use=state["ru"],
             concepts=state["concepts"],
             frustration=state["frustration"],
@@ -115,6 +118,8 @@ def step(models, policy, task, state, t, seed, *, utterance=None, start=0, prefi
         "student": student,
         "reply": verdict["reply"],
     }
+    if not state["rule_free"]:
+        payload["previous_familiarity"] = state["familiarity"]
     audit = models.ask(
         "judge", JUDGE, payload, seed + 20, lambda v: judged(v, len(state["concepts"]))
     )
@@ -122,7 +127,8 @@ def step(models, policy, task, state, t, seed, *, utterance=None, start=0, prefi
     old = state["ru"]
     ru = audit["observed_ru"] if state["rule_free"] else old
     frustration = audit["frustration"]
-    errors = 0 if audit["progress"] else state["errors"] + 1
+    # Partial progress does not imply the learner passed the preceding step.
+    errors = 0 if t == 0 or audit["success"] else state["errors"] + 1
     struggle = 0.65 * frustration + 0.35 * min(1, errors / 3)
     k = audit["familiarity"]
     if audit["progress"] and not state["rule_free"]:
@@ -169,7 +175,7 @@ def step(models, policy, task, state, t, seed, *, utterance=None, start=0, prefi
 def answer_score(prediction, reference):
     def math(s):
         s = str(s).strip().strip("$")
-        return parse("$" + s + "$")
+        return parse("$" + s + "$", fallback_mode="no_fallback")
 
     if str(prediction).strip() == str(reference).strip():
         return 1.0
@@ -241,8 +247,8 @@ def metrics(turns, pre, post):
     }
 
 
-def rollout(models, policy, task, persona, seed, *, rule_free=False):
-    if not task.get("concepts") and not rule_free:
+def ensure_concepts(models, task):
+    if not task.get("concepts"):
 
         def validate_concepts(v):
             items = v["concepts"]
@@ -263,6 +269,19 @@ def rollout(models, policy, task, persona, seed, *, rule_free=False):
             0,
             validate_concepts,
         )
+    items = task["concepts"]
+    if (
+        not isinstance(items, list)
+        or not 1 <= len(items) <= 5
+        or not all(isinstance(s, str) and s.strip() for s in items)
+    ):
+        raise ValueError(f"Invalid concept labels for task {task['id']}")
+    return items
+
+
+def rollout(models, policy, task, persona, seed, *, rule_free=False):
+    if not rule_free:
+        ensure_concepts(models, task)
     state = scenario(task, persona, seed, rule_free)
     pre = task.get("pre")
     if pre is None or rule_free:
@@ -274,6 +293,7 @@ def rollout(models, policy, task, persona, seed, *, rule_free=False):
     prediction, post = post_test(models, task, state, seed + 6000)
     return {
         "id": task["id"],
+        "concepts": state["concepts"],
         "persona": persona,
         "seed": seed,
         "turns": turns,

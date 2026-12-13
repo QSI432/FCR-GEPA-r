@@ -23,6 +23,8 @@ def lines(path):
 
 def compare(inputs, output):
     methods = {}
+    matched = {}
+    datasets = set()
     for spec in inputs:
         name, location = spec.split("=", 1)
         if name in methods:
@@ -32,8 +34,32 @@ def compare(inputs, output):
             r = read(path)
             if r["seed"] in values:
                 raise ValueError("Duplicate seed per method")
+            if not r.get("data_sha256"):
+                raise ValueError(f"Missing input fingerprint in {path}")
+            datasets.add(r["data_sha256"])
+            episode_path = path.with_name("episodes.jsonl")
+            with episode_path.open(encoding="utf-8") as fp:
+                episodes = (json.loads(line) for line in fp if line.strip())
+                keys = [
+                    (e["id"], e["persona"], e["seed"], tuple(e["concepts"]))
+                    for e in episodes
+                ]
+            if len(keys) != r["count"] or len({k[:3] for k in keys}) != len(keys):
+                raise ValueError(f"Missing or repeated episodes in {episode_path}")
+            pairing = (
+                r["rule_free"],
+                r["models"]["student"],
+                r["models"]["judge"],
+                set(keys),
+            )
+            if pairing != matched.setdefault(r["seed"], pairing):
+                raise ValueError(
+                    f"Unmatched evaluation cases or simulator for seed {r['seed']}"
+                )
             values[r["seed"]] = r["hv_deployed"]
         methods[name] = values
+    if len(datasets) > 1:
+        raise ValueError("Held-out input files differ across runs")
     first = next(iter(methods.values()))
     if (
         len(first) < 2

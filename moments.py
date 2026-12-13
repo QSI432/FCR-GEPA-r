@@ -11,7 +11,7 @@ from tutormoments.report import aggregate
 from tutormoments.scoring import score_batch
 
 from data import save, save_lines
-from evaluate import policy_for
+from evaluate import POLICIES, policy_for
 from models import Models, string_field
 from policy import teach
 
@@ -80,6 +80,10 @@ def replay(moment, models, policy, seed):
 
 
 def main(args):
+    if args.output.exists() and any(args.output.iterdir()):
+        raise FileExistsError("Choose a fresh output directory for the scored run")
+    if args.limit is not None and args.limit < 1:
+        raise ValueError("--limit must be positive")
     scenarios, _ = load_moments(
         dataset="allenai/tutormoments-preview", revision=REVISION
     )
@@ -90,7 +94,7 @@ def main(args):
     if not scenarios:
         raise ValueError("Select at least one moment")
     models = Models()
-    policy = policy_for(args.ensemble, "routed")
+    policy = policy_for(args.ensemble, args.policy)
     pairs, logs, moves = [], [], []
     for i, s in enumerate(scenarios):
         transcript, decisions = replay(s, models, policy, args.seed + i * 2000)
@@ -100,11 +104,36 @@ def main(args):
             {"id": s.id, "transcript": transcript.to_dict(), "decisions": decisions}
         )
     save_lines(args.output / "replays.jsonl", logs)
+    failed = [s.id for s, t in pairs if not t.completed or not t.generated_turns]
+    if failed:
+        save(args.output / "failed.json", {"stage": "replay", "ids": failed})
+        raise RuntimeError("Incomplete transcripts; see failed.json")
     annotations = score_batch(pairs)
+    save_lines(
+        args.output / "annotations.jsonl",
+        (a.to_dict() for a in annotations.values() if a is not None),
+    )
+    failed = []
+    for s in scenarios:
+        a = annotations.get(s.id)
+        if (
+            a is None
+            or a.scenario_id != s.id
+            or not (a.action or "").strip()
+            or a.action.startswith(("[Analysis unavailable", "[No generated turns"))
+        ):
+            failed.append(s.id)
+    if failed:
+        save(args.output / "failed.json", {"stage": "annotation", "ids": failed})
+        raise RuntimeError(
+            "Scoring returned missing or failed annotations; see failed.json"
+        )
     aligned = [annotations[s.id] for s in scenarios]
-    save_lines(args.output / "annotations.jsonl", (a.to_dict() for a in aligned))
     summary = aggregate(scenarios, aligned)
+    rate = summary["overscaffold"]["rate"]
     summary.update(
+        avoids_overscaffolding=1 - rate if rate is not None else None,
+        policy=args.policy,
         count=len(scenarios),
         revision=REVISION,
         visible_tokens=mean(r["tokens"] for r in moves),
@@ -118,7 +147,8 @@ def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--ensemble", type=Path, required=True)
+    p.add_argument("--ensemble", type=Path)
+    p.add_argument("--policy", choices=POLICIES, default="routed")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--limit", type=int)

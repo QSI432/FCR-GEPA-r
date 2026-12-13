@@ -9,7 +9,7 @@ from statistics import mean
 import subprocess
 
 from data import save, save_lines
-from evaluate import policy_for
+from evaluate import POLICIES, policy_for
 from models import Models, string_field
 from policy import teach
 
@@ -86,7 +86,7 @@ def sessions(directory):
 
 def main(args):
     models = Models()
-    policy = policy_for(args.ensemble, "routed")
+    policy = policy_for(args.ensemble, args.policy)
     outputs = []
     for i, (key, student, initial) in enumerate(sessions(args.release)):
         if args.limit is not None and i >= args.limit:
@@ -169,6 +169,7 @@ def main(args):
         args.output / "metrics.json",
         {
             "n": len(outputs),
+            "policy": args.policy,
             **{k: mean(r[k] for r in outputs) for k in ("pp", "pc", "escaped", "ncg")},
         },
     )
@@ -177,7 +178,8 @@ def main(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--release", required=True, type=Path)
-    p.add_argument("--ensemble", required=True, type=Path)
+    p.add_argument("--ensemble", type=Path)
+    p.add_argument("--policy", choices=POLICIES, default="routed")
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--limit", type=int)
     p.add_argument("--seed", type=int, default=0)

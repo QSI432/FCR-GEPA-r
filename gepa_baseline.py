@@ -12,8 +12,8 @@ from gepa.core.adapter import EvaluationBatch
 
 from archive import volume
 from data import load_pairs, save, sources
-from episode import rollout
-from evolve import batch, record
+from episode import ensure_concepts, rollout
+from evolve import batch, record, validation_cases
 from models import Models, string_field
 from policy import SEED
 
@@ -87,17 +87,21 @@ def main(args):
     train, val = load_pairs(args.train), load_pairs(args.validation)
     if not sources(train).isdisjoint(sources(val)):
         raise ValueError("Training and validation overlap")
-    if args.budget < 16:
+    if {str(t["id"]) for t in train}.intersection(str(t["id"]) for t in val):
+        raise ValueError("Training and validation IDs overlap")
+    if args.budget < 16 or len(val) < 16:
         raise ValueError("Budget must cover at least the initial validation batch")
     rng = Random(args.seed)
     trainset = batch(train, len(train), rng)
-    valset = batch(val, 16, rng)
+    valset = validation_cases(val, args.seed)
     adapter = TutorAdapter(
         Models(), {t["id"] for t, _, _ in valset}, args.budget, args.output, args.seed
     )
     if args.output.exists() and any(args.output.iterdir()):
         raise FileExistsError("Use a fresh baseline output directory")
     args.output.mkdir(exist_ok=True, parents=True)
+    for task, _, _ in valset:
+        ensure_concepts(adapter.models, task)
     try:
         optimize(
             seed_candidate=SEED.copy(),
@@ -132,6 +136,15 @@ def main(args):
             "validation_means": list(full.values()),
             "archive_hv": volume(list(full.values())),
             "validation_ids": sorted(adapter.val_ids),
+            "validation_cases": [
+                {
+                    "id": task["id"],
+                    "persona": persona,
+                    "seed": seed,
+                    "concepts": task["concepts"],
+                }
+                for task, persona, seed in valset
+            ],
             "seed": args.seed,
             "tokens": adapter.models.usage,
         },

@@ -131,9 +131,12 @@ def teach(
                     task["answer"]
                     or "No answer key is available. Independently check the draft against the visible problem and avoid confirming an uncertain claim."
                 )
+            instruction = prompts[role]
+            if role in ("planning", "verification"):
+                instruction += " Use fade only when the learner has independently demonstrated the relevant step. Otherwise ask for evidence or give a minimal hint."
             outputs[role] = models.ask(
                 "tutor",
-                prompts[role] + " " + SCHEMAS[role],
+                instruction + " " + SCHEMAS[role],
                 context,
                 seed + i,
                 validate=lambda o: check(o, role),
